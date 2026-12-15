@@ -14,7 +14,7 @@ local function errorDocument(message,back)
       '<!doctype html><html lang="en"><head><meta charset="utf-8">',
       '<meta name="viewport" content="width=device-width,initial-scale=1">',
       '<title>Request failed · Certificate Manager</title><link rel="stylesheet" href="',
-      app.util.html(app.base),'static/styles.css?v=3"></head><body><div class="standalone-error">',
+      app.util.html(app.base),'static/styles.css?v=8"></head><body><div class="standalone-error">',
       errorBody(message,back),'</div></body></html>'}
 end
 
@@ -22,7 +22,7 @@ local function syncError(_ENV,status,message,back)
    app.security.dynamicHeaders(response)
    response:setstatus(status)
    response:setcontenttype"text/html; charset=utf-8"
-   response:write(errorDocument(message,back))
+   response:write((request:header"HX-Request" and errorBody or errorDocument)(message,back))
    return true
 end
 
@@ -30,7 +30,7 @@ local function deferredSend(defresp,status,body,headers)
    if not defresp:valid() then return end
    defresp:setstatus(status)
    defresp:setheader("Content-Type","text/html; charset=utf-8")
-   defresp:setheader("Cache-Control","no-store")
+   app.security.dynamicHeaders(defresp)
    if headers then for name,value in pairs(headers) do defresp:setheader(name,value) end end
    defresp:setcontentlength(#body)
    defresp:send(body)
@@ -52,24 +52,30 @@ end
 local function deferredDownload(defresp,data,contentType,filename)
    if not defresp:valid() then return end
    defresp:setstatus(200)
+   app.security.dynamicHeaders(defresp,true)
    defresp:setheader("Content-Type",contentType)
    defresp:setheader("Content-Disposition",'attachment; filename="'..filename..'"')
-   defresp:setheader("Cache-Control","no-store, private")
-   defresp:setheader("Pragma","no-cache")
-   defresp:setheader("X-Content-Type-Options","nosniff")
-   defresp:setheader("Referrer-Policy","no-referrer")
    defresp:setheader("Cross-Origin-Resource-Policy","same-origin")
    defresp:setcontentlength(#data)
    defresp:send(data)
    defresp:close()
 end
 
-local function worker(defresp,back,operation)
+local function failIssuance(defresp,record,message,back)
+   app.store.failCertificate(record.id,record.authority_id,message,function(_,storeErr)
+      if storeErr then message="Issuance failed. The database could not record the failure." end
+      deferredError(defresp,message,back)
+   end)
+end
+
+local function worker(defresp,back,operation,reserved)
    app.pkiWorker:run(function()
-      local ok,err=xpcall(operation,debug.traceback)
-      if not ok and defresp:valid() then
-         trace("certmgr PKI worker failure",err)
-         deferredError(defresp,"Internal certificate operation failed.",back)
+      local ok=pcall(operation)
+      if not ok then
+         trace("certmgr certificate operation failed")
+         local message="Mako Server could not complete the certificate operation."
+         if reserved then failIssuance(defresp,reserved,message,back)
+         else deferredError(defresp,message,back,500) end
       end
    end)
 end
@@ -79,6 +85,10 @@ local function friendlyDatabaseError(err)
    if err == "authority name already exists" or
       err:find("UNIQUE constraint failed: authorities.name",1,true) then
       return "An authority with that name already exists."
+   end
+   if err == "authority limit reached" then return "The configured authority limit has been reached." end
+   if err == "certificate limit reached for this authority" then
+      return "This authority has reached its configured certificate limit."
    end
    return "The certificate database could not complete the operation."
 end
@@ -135,21 +145,17 @@ local function createAuthority(_ENV)
    return true
 end
 
-local function failIssuance(defresp,record,message,back)
-   app.store.failCertificate(record.id,record.authority_id,message,function(_,storeErr)
-      if storeErr then message=tostring(message).." (failure record error: "..tostring(storeErr)..")" end
-      deferredError(defresp,message,back)
-   end)
-end
-
 local function createCertificate(_ENV)
-   local authorityId=app.util.trim(request:data"authority")
-   local back=app.base.."issue.html"..(authorityId ~= "" and "?ca="..ba.urlencode(authorityId) or "")
+   local back=app.base.."issue.html"
    local valid,err,status=app.security.checkPost(request)
    if not valid then return syncError(_ENV,status,err,back) end
+   local authorityId=app.util.trim(request:data"authority")
+   if not app.util.validId(authorityId) then return syncError(_ENV,422,"Select a valid authority.",back) end
    local authority
-   authority,err=app.store.getAuthority(authorityId,true)
-   if not authority then return syncError(_ENV,404,err or "Authority not found.",back) end
+   authority,err=app.store.getAuthority(authorityId,false)
+   if err then return syncError(_ENV,500,"The certificate database could not be read.",back) end
+   if not authority then return syncError(_ENV,404,"Authority not found.",back) end
+   back=back.."?ca="..authorityId
    local input
    input,err=app.validate.certificate(request:data(),authority)
    if not input then return syncError(_ENV,422,err,back) end
@@ -176,13 +182,87 @@ local function createCertificate(_ENV)
             parsed_json=ba.json.encode(generated.parsed),fingerprint_sha256=generated.fingerprint,
             key_ciphertext=encrypted.ciphertext,key_iv=encrypted.iv,key_tag=encrypted.tag,
             key_mode=encrypted.mode,key_version=encrypted.version,completed_at=os.time()
-         },function(id,completeErr)
+         },function(id)
             if not id then
-               failIssuance(defresp,input,"Certificate was signed but could not be committed: "..
-                  tostring(completeErr),back)
+               failIssuance(defresp,input,"The signed certificate could not be saved.",back)
                return
             end
             deferredRedirect(defresp,app.base.."certificate.html?id="..ba.urlencode(id),htmx)
+         end)
+      end,input)
+   end)
+   return true
+end
+
+-- Keep at most one verified request per session. Neither the PEM nor the
+-- approval set makes a round trip through hidden fields or the database.
+local function reviewCsr(_ENV)
+   local back=app.base.."sign.html"
+   local valid,err,status=app.security.checkPost(request)
+   if not valid then return syncError(_ENV,status,err,back) end
+   local authorityId=request:data"authority"
+   if not app.util.validId(authorityId) then return syncError(_ENV,422,"Select a valid authority.",back) end
+   local authority
+   authority,err=app.store.getAuthority(authorityId,true)
+   if err then return syncError(_ENV,500,"Cannot read the signing authority.",back) end
+   if not authority then return syncError(_ENV,404,"Authority not found.",back) end
+   back=back.."?ca="..authorityId
+   local input
+   input,err=app.validate.validity(request:data(),authority)
+   if not input then return syncError(_ENV,422,err,back) end
+   local text=request:data"csr"
+   if not text or #text>app.csr.maxBytes then
+      return syncError(_ENV,422,"Provide one PEM certificate signing request up to 8 KB.",back)
+   end
+   local session=request:session(false)
+   local review={id=app.util.newId()}
+   session.certmgrReview=review
+   local htmx=request:header"HX-Request" and true or false
+   local defresp=response:deferred()
+   worker(defresp,back,function()
+      local verified,message=app.pki.reviewRequest(text,input,authority,app.keyvault)
+      if not verified then deferredError(defresp,message,back) return end
+      review.input=verified
+      review.expires=os.time()+600
+      deferredRedirect(defresp,back.."&review="..review.id,htmx)
+   end)
+   return true
+end
+
+function M.review(session,id)
+   local review=session and session.certmgrReview
+   if not review or not review.input or review.id~=id then return nil end
+   if os.time()>=review.expires then session.certmgrReview=nil return nil end
+   return review.input
+end
+
+local function signCsr(_ENV)
+   local back=app.base.."sign.html"
+   local valid,err,status=app.security.checkPost(request)
+   if not valid then return syncError(_ENV,status,err,back) end
+   for name in request:datapairs() do
+      if name~="csrf" and name~="review" and name~="confirm" then
+         return syncError(_ENV,422,"To change the request, start a new review.",back)
+      end
+   end
+   if request:data"confirm"~="yes" then return syncError(_ENV,422,"Confirm the requested identity before signing.",back) end
+   local session=request:session(false)
+   local input=M.review(session,request:data"review")
+   if not input then return syncError(_ENV,409,"This review expired or was already used. Review the request again.",back) end
+   session.certmgrReview=nil
+   back=back.."?ca="..input.authority_id
+   local defresp=response:deferred()
+   app.store.reserveRequest(input.authority_id,function(reservation,reserveErr)
+      if not reservation then deferredError(defresp,friendlyDatabaseError(reserveErr),back,500) return end
+      input.serial=reservation.serial
+      worker(defresp,back,function()
+         local ok,signed,message=pcall(app.pki.signReviewedRequest,input,reservation.authority,app.keyvault)
+         if not ok then signed=nil message="The signing operation failed." end
+         app.store.finishRequest(input.authority_id,input.serial,signed and signed.fingerprint,function(recorded)
+            if not recorded then deferredError(defresp,"Could not record the signing result.",back,500) return end
+            if not signed then deferredError(defresp,message,back) return end
+            deferredDownload(defresp,signed.certificate,"application/x-pem-file",
+               "certificate-"..input.authority_id.."-"..input.serial..".pem")
          end)
       end)
    end)
@@ -194,19 +274,20 @@ local function startTest(_ENV)
    local valid,err,status=app.security.checkPost(request)
    if not valid then return syncError(_ENV,status,err,back) end
    local id=app.util.trim(request:data"certificate")
-   if not id:match("^[0-9a-f]+$") or #id ~= 32 then
+   if not app.util.validId(id) then
       return syncError(_ENV,422,"Select a valid certificate.",back)
    end
    local certificate
    certificate,err=app.store.getCertificate(id,true)
-   if not certificate then return syncError(_ENV,404,err or "Certificate not found.",back) end
+   if err then return syncError(_ENV,500,"The certificate database could not be read.",back) end
+   if not certificate then return syncError(_ENV,404,"Certificate not found.",back) end
    local htmx=request:header"HX-Request" and true or false
    local defresp=response:deferred()
    worker(defresp,back,function()
       local status
       status,err=app.listener.start(certificate)
       if not status then deferredError(defresp,err,back) return end
-      deferredRedirect(defresp,back.."?certificate="..ba.urlencode(id),htmx)
+      deferredRedirect(defresp,back,htmx)
    end)
    return true
 end
@@ -215,61 +296,70 @@ local function stopTest(_ENV)
    local back=app.base.."test.html"
    local valid,err,status=app.security.checkPost(request)
    if not valid then return syncError(_ENV,status,err,back) end
-   app.listener.stop()
-   if request:header"HX-Request" then
-      response:setstatus(200)
-      response:setheader("HX-Redirect",back)
-   else
-      response:setstatus(303)
-      response:setheader("Location",back)
-   end
-   response:setcontentlength(0)
+   local htmx=request:header"HX-Request" and true or false
+   local defresp=response:deferred()
+   -- Queue stop with start so a pending start cannot undo a later stop.
+   worker(defresp,back,function()
+      app.listener.stop()
+      deferredRedirect(defresp,back,htmx)
+   end)
    return true
 end
 
-local function downloadPrivateKey(_ENV)
-   local id=app.util.trim(request:data"certificate")
+local function downloadPrivateKey(_ENV,format,suffix,convert)
    local back=app.base.."certificates.html"
-   if id:match("^[0-9a-f]+$") and #id == 32 then
-      back=app.base.."certificate.html?id="..ba.urlencode(id)
-   end
    local valid,err,status=app.security.checkPost(request)
    if not valid then return syncError(_ENV,status,err,back) end
-   if not id:match("^[0-9a-f]+$") or #id ~= 32 then
+   local id=app.util.trim(request:data"certificate")
+   if not app.util.validId(id) then
       return syncError(_ENV,422,"Select a valid certificate.",back)
    end
+   back=app.base.."certificate.html?id="..id
    local certificate
    certificate,err=app.store.getCertificate(id,true)
+   if err then return syncError(_ENV,500,"The certificate database could not be read.",back) end
    if not certificate or certificate.status ~= "active" or not certificate.key_ciphertext then
-      return syncError(_ENV,404,err or "Certificate key not found.",back)
+      return syncError(_ENV,404,"Certificate key not found.",back)
    end
    local defresp=response:deferred()
    worker(defresp,back,function()
-      local privateKey
-      privateKey,err=app.keyvault.decrypt(certificate,"certificate",id,certificate.algorithm)
+      local data,err=app.keyvault.decrypt(certificate,"certificate",id,certificate.algorithm)
+      if not data then deferredError(defresp,err,back) return end
+      if convert then
+         data,err=convert(certificate,data)
+         if not data then deferredError(defresp,err,back) return end
+      end
       certificate=nil
-      if not privateKey then deferredError(defresp,err,back) return end
-      app.store.recordCertificateKeyExport(id,function(exportId,auditErr)
+      app.store.recordCertificateKeyExport(id,format,function(exportId,auditErr)
          if not exportId then
-            privateKey=nil
+            data=nil
             deferredError(defresp,"The private-key export could not be audited.",back,500)
             if auditErr then trace("certmgr private-key export audit failed",auditErr) end
             return
          end
-         deferredDownload(defresp,privateKey,"application/octet-stream",
-            "certificate-"..id.."-private-key.pem")
-         privateKey=nil
+         deferredDownload(defresp,data,"application/octet-stream","certificate-"..id..suffix)
+         data=nil
       end)
    end)
    return true
 end
 
+-- The route fixes the format, filename suffix and encoder together.
+local function keyExport(format,suffix,convert)
+   assert(format == "pem" or type(convert) == "function")
+   return function(env) return downloadPrivateKey(env,format,suffix,convert) end
+end
+
 local actions={
    ["create-authority"]=createAuthority,
    ["create-certificate"]=createCertificate,
+   ["review-csr"]=reviewCsr,
+   ["sign-csr"]=signCsr,
    ["start-test"]=startTest,
    ["stop-test"]=stopTest,
-   ["download-private-key"]=downloadPrivateKey
+   ["download-private-key"]=keyExport("pem","-private-key.pem"),
+   ["download-shark-server-bin"]=keyExport("sharkssl-binary","-shark-server.bin",app.pki.serverIdentity),
+   ["download-shark-server"]=keyExport("sharkssl-c-header","-shark-server.h",app.pki.serverHeader)
 }
 
 local function actionHandler(_ENV,relpath)
@@ -289,19 +379,25 @@ local function downloadHandler(_ENV,relpath)
    if kind == "authority" then
       local authority
       authority,err=app.store.getAuthority(id,false)
-      if not authority then return syncError(_ENV,404,err or "Authority not found.",app.base) end
+      if err then return syncError(_ENV,500,"The certificate database could not be read.",app.base) end
+      if not authority then return syncError(_ENV,404,"Authority not found.",app.base) end
       if extension == "pem" then
          data=authority.cert_pem contentType="application/x-pem-file" filename="authority-"..id..".pem"
       elseif extension == "cer" then
          data=authority.cert_der contentType="application/pkix-cert" filename="authority-"..id..".cer"
-      elseif extension == "shark-ca.bin" then
-         data=authority.shark_ca_list contentType="application/octet-stream" filename="authority-"..id.."-shark-ca.bin"
+      elseif extension == "shark-ca.bin" or extension == "shark-ca.h" then
+         data=app.pki.publicCAList(authority.shark_ca_list,authority.cert_der)
+         if not data then return syncError(_ENV,500,"Cannot prepare the public trust list.",app.base) end
+         if extension == "shark-ca.h" then data=app.pki.caHeader(id,data) end
+         contentType="application/octet-stream"
+         filename="authority-"..id.."-"..extension
       end
    else
       local certificate
       certificate,err=app.store.getCertificate(id,false)
+      if err then return syncError(_ENV,500,"The certificate database could not be read.",app.base) end
       if not certificate or certificate.status ~= "active" then
-         return syncError(_ENV,404,err or "Certificate not found.",app.base)
+         return syncError(_ENV,404,"Certificate not found.",app.base)
       end
       if extension == "pem" then
          data=certificate.cert_pem contentType="application/x-pem-file" filename="certificate-"..id..".pem"

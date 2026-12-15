@@ -30,9 +30,12 @@ function M.isLoopback(address)
    if type(address) ~= "string" then return false end
    address=address:lower()
    if address == "::1" or address == "0:0:0:0:0:0:0:1" then return true end
-   if address:match("^127%.") then return true end
-   local mapped=address:match("^::ffff:(127%..+)$")
-   return mapped and true or false
+   local v4=address:match("^::ffff:(.+)$") or address
+   return v4:sub(1,4) == "127." and M.hostIsIPv4(v4)
+end
+
+function M.validId(value)
+   return type(value) == "string" and #value == 32 and value:match("^[0-9a-f]+$") ~= nil
 end
 
 function M.baseUri(appDir)
@@ -90,15 +93,15 @@ end
 
 function M.hostIsDns(value)
    if type(value) ~= "string" or #value < 1 or #value > 253 then return false end
-   if value:sub(-1) == "." then value=value:sub(1,-2) end
-   if #value < 1 then return false end
+   if value:sub(1,1) == "." or value:sub(-1) == "." or value:find("..",1,true)
+      or value:match("^[%d.]+$") then return false end
    for label in value:gmatch("[^.]+") do
       if #label > 63 or not label:match("^[A-Za-z0-9%-]+$") or
          label:sub(1,1) == "-" or label:sub(-1) == "-" then
          return false
       end
    end
-   return not value:find("%.%.",1,true)
+   return true
 end
 
 return M

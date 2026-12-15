@@ -1,6 +1,8 @@
 local util=app.util
 local source=require"loadconf"
-local supplied=source.certmgr or {}
+local supplied=source.certmgr
+if supplied == nil then supplied={} end
+if type(supplied) ~= "table" then error("mako.conf certmgr must be a table") end
 
 local function integer(name, default, min, max)
    local value=supplied[name]
@@ -11,12 +13,14 @@ local function integer(name, default, min, max)
    return value
 end
 
-local keyMode=supplied.keyMode or "unique"
+local keyMode=supplied.keyMode
+if keyMode == nil then keyMode="unique" end
 if keyMode ~= "unique" and keyMode ~= "global" then
    error("mako.conf certmgr.keyMode must be 'unique' or 'global'")
 end
 
-local testAddress=supplied.testAddress or "127.0.0.1"
+local testAddress=supplied.testAddress
+if testAddress == nil then testAddress="127.0.0.1" end
 if not util.isLoopback(testAddress) then
    error("mako.conf certmgr.testAddress must be a loopback address")
 end

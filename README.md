@@ -1,180 +1,205 @@
-# Certificate Manager - Private Certificates Made Practical
+# Certificate Manager
 
-Certificate Manager is a free, local web application for creating and operating a private Public Key Infrastructure (PKI): your own system for issuing and trusting certificates. It helps developers and administrators create a root certificate authority, issue server certificates for encrypted connections, export deployment-ready certificates and keys, and verify the result without assembling a collection of command-line tools.
+Certificate Manager is a free, local web application for issuing private server certificates. Use it for a development server, a laboratory network or an embedded device when you control which clients trust the certificate.
 
-It is a practical fit for development environments, internal services, lab equipment, and embedded or Internet of Things (IoT) products where you control which clients trust your root certificate. The application runs on [Mako Server](https://makoserver.net/), uses Mako Server's built-in certificate services, and keeps all persistent records in a SQLite database.
+[Mako Server](https://makoserver.net/) can generate and store a new server key or [sign a request from a device](#sign-a-certificate-request-from-a-device) that keeps its own key. For keys created here, you can run a **hybrid post-quantum connection test** before deployment. The test works without installing a root certificate on your computer.
 
-For the complete workflow, see [How to act as a Certificate Authority (the Easy Way)](https://realtimelogic.com/articles/How-to-act-as-a-Certificate-Authority-the-Easy-Way).
-
-## What you can do
-
-- Create root authorities using P-256/P-384 elliptic-curve keys or 2048/3072-bit RSA keys. RSA is a widely supported public-key algorithm.
-- Issue certificates for server authentication using host names and version 4 Internet Protocol addresses, such as 127.0.0.1. Each certificate uses the same key algorithm as its authority, and Mako Server applies the server purpose and certificate permissions automatically.
-- Download certificates in Privacy-Enhanced Mail (PEM) text format, binary `.cer` format, complete PEM chains, and SharkSSL trust-list format.
-- Export an issued server certificate's matching private key as a PEM file for deployment.
-- Start a temporary secure listener available only on this computer and test a certificate before deployment.
-- Keep authority private keys behind Mako Server's key-protection interface or protect them with authenticated encryption, depending on the selected algorithm and configuration.
-
-Certificate Manager is intentionally a local administration tool. Both the application and its temporary certificate-test listener are restricted to this computer.
-
-## Requirements
-
-- Mako Server with Barracuda App Server (BAS) library version 6358 or later. This version provides the explicit certificate-profile API plus the database, encryption, and private-key protection services used by Certificate Manager.
-- A writable Mako Server data directory for `certmgr.sqlite.db`.
-- A browser on the same computer as Mako Server.
-
-Make sure the `mako` or `mako.exe` command is available from your command prompt, or replace `mako` in the examples below with the executable's full path.
+For an introduction to private certificates, see [How to act as a Certificate Authority (the Easy Way)](https://realtimelogic.com/articles/How-to-act-as-a-Certificate-Authority-the-Easy-Way).
 
 ## Quick start
 
-From the repository root:
+You need Mako Server with Barracuda App Server library version **7194 or later**, a writable data directory and a browser on the same computer. The hybrid test also needs a build with hybrid key exchange enabled for both the client and server. The library version alone does not guarantee that feature.
+
+With `mako` on your command path, open a terminal in the repository root and run
 
 ```powershell
+# Use the included local configuration and serve the contents of www at /.
 mako -c mako.conf -l::www
 ```
 
-Then open `http://127.0.0.1:9357/` using the port configured in `mako.conf`.
+Open [Certificate Manager on this computer](http://127.0.0.1:9357/). If Mako Server reports a different port, use the address from its startup log.
 
-The empty name in `-l::www` mounts `www/` as the root application. To mount it below `/certmgr/` instead, use:
+**Use a trusted computer.** Anyone with access to the local service can issue certificates and download server keys. There is no login. Keep the application and test listener on loopback and do not forward their ports.
 
-```powershell
-mako -c mako.conf -lcertmgr::www
-```
+### Issue and test your first certificate
 
-and open `http://127.0.0.1:9357/certmgr/`.
+1. Open **Certificate authorities**. Enter `Lab` for the authority name and `Lab Root` for the common name. The first is your label. The second appears in the public certificate. Keep the P-256 default and select **Create authority**.
+2. On the authority page, select **Issue certificate**. Enter `localhost` as the primary name and `127.0.0.1` as an additional address. Select **Issue certificate**.
+3. On the certificate page, select **Test hybrid connection**. Mako Server starts a temporary local listener and connects to it. Look for **Hybrid key exchange verified** and the negotiated group, such as `X25519MLKEM768`.
+4. Select **Stop listener** when you finish. You can repeat the test from **Test certificate**. Starting another test replaces the running one.
 
-## `mako.conf`
+For a device or service, enter the name clients actually use, such as `gateway.example.internal`. Include every additional name and Internet Protocol version 4 (IPv4) address clients use. The primary name goes into the certificate’s Subject Alternative Name field automatically. The built-in test connects locally even if the device name resolves elsewhere.
 
-A complete local configuration can look like this:
+The list can contain up to 16 distinct entries and 255 characters after normalization, including the separators and the `IP:` prefix added to addresses. Separate entries with commas, semicolons or new lines. The server certificate must expire before its authority.
 
-```lua
-host="127.0.0.1"
-port=9357
-sslport=0
+### Sign a certificate request from a device
 
--- Optional. The directory must already exist.
--- Windows uses Mako's /C/... path form.
--- If omitted, SQLite uses Mako Server's standard data directory.
--- dbdir="/C/ProgramData/RealTimeLogic/CertificateManager"
+Choose **Sign Certificate** when a device already has a private key. The device creates a certificate signing request (CSR) containing its public key, identity and requested names. **Keep the private key on the device.**
 
-certmgr={
-   keyMode="unique",
-   testAddress="127.0.0.1",
-   testPort=9000,
-   testPortCount=20,
-   busyTimeout=3000,
-   maxAuthorities=100,
-   maxCertificatesPerAuthority=10000
+1. Open **Sign Certificate** in the left menu or on the authority page. Choose a signing authority in the same key family as the device and set the validity in days.
+2. Drop one text-format (PEM) request on the page, select **Choose file**, or paste the entire request including the `BEGIN CERTIFICATE REQUEST` and `END CERTIFICATE REQUEST` lines. With JavaScript disabled, use the paste box.
+3. Select **Review request**. Check the subject, public key type, authority, dates and every host name and address against the device’s enrollment information. A valid request signature proves possession of the key. You decide which names the device may use.
+4. Confirm the identity and select **Sign and download (.pem)**. Install the downloaded certificate on the device with its original key. Give clients the issuing public root from the authority page.
+
+The review lasts 10 minutes. A new review in the same session replaces the previous one. Review alone consumes no serial number. Signing reserves a unique number from the same sequence as **Issue certificate**. The audit log records the authority, number, outcome and, on success, the issued certificate’s SHA-256 fingerprint.
+
+**Save the download.** Certificate Manager keeps the request temporarily in memory. It saves neither the request nor the resulting certificate in SQLite. These certificates do not appear under **Certificates**. If you lose the download, signing again issues a new certificate with a new serial. Testing and combined SharkSSL certificate and key downloads require the server key and are available only for certificates generated here.
+
+Use a [PKCS #10 request](https://www.rfc-editor.org/rfc/rfc2986.html) in a single [PEM block](https://www.rfc-editor.org/rfc/rfc7468.html#section-7) up to 8 KB.
+
+- Include a subject, such as a common name, and 1 to 16 host names or IPv4 addresses in Subject Alternative Names. The common name alone is insufficient.
+- Use a P-256 or P-384 key with an elliptic-curve authority, or an RSA-2048 or RSA-3072 key with an RSA authority.
+- Use standard, single-valued subject fields with simple text. The signer’s directory string format excludes characters such as `&` and accented letters. Omit challenge passwords, wildcards, unsupported name types and critical extension requests. The authority sets the server permissions.
+
+## What the hybrid test verifies
+
+Transport Layer Security (TLS) uses a certificate to authenticate a server and a key exchange to establish the connection’s secret. Hybrid post-quantum cryptography (PQC) combines an elliptic-curve exchange with the [Module-Lattice-Based Key-Encapsulation Mechanism (ML-KEM)](https://csrc.nist.gov/pubs/fips/203/final).
+
+Certificate Manager opens a fresh connection, trusts the issuing root for that check, verifies the primary server name and certificate validity, and requests a local resource. It reports success only for TLS 1.3 with a confirmed [hybrid group](https://www.rfc-editor.org/rfc/rfc10024.html#section-4.2).
+
+| Group | Traditional component | Post-quantum component |
+| --- | --- | --- |
+| `X25519MLKEM768` | X25519 | ML-KEM-768 |
+| `SecP256r1MLKEM768` | P-256 | ML-KEM-768 |
+| `SecP384r1MLKEM1024` | P-384 | ML-KEM-1024 |
+
+The result applies to that connection. Your browser and deployed clients negotiate their own connections and can use a traditional exchange. The listener does not enforce hybrid-only access. The certificate keeps its original signature algorithm. Certificate Manager does not issue hybrid-signed certificates.
+
+If the result is **Hybrid key exchange unconfirmed**, read the message on the test page. Check the computer’s clock, the certificate’s validity and the Mako Server build. A running listener alone does not prove that a hybrid exchange occurred. Stop the listener when you are done, including after an unsuccessful check.
+
+### Open the test in a browser
+
+Click either copy of the listening address on **Test a server certificate**. Your browser checks the certificate independently. It can warn even after Mako Server reports success. The browser must trust the issuing root, and the [name or address in the link must match the certificate](https://www.rfc-editor.org/rfc/rfc9525.html#section-6).
+
+Expand **How to avoid a certificate warning** for instructions specific to the running test. For example, if the certificate covers `device.test` and the listener is on `127.0.0.1:9000`, follow these steps on a test computer you control.
+
+1. Download the public root from the test page. Compare its SHA-256 fingerprint with the one on the authority page. If they match and you trust this authority, install the root in the trusted certificate store your browser uses. On Windows, select [Current User](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/local-machine-and-current-user-certificate-stores) and **Trusted Root Certification Authorities**.
+2. As an administrator, add `127.0.0.1 device.test` on a new line in your hosts file. On [Windows](https://learn.microsoft.com/en-us/windows/powertoys/hosts-file-editor), the file is usually `C:\Windows\System32\drivers\etc\hosts`. On macOS and [Linux](https://man7.org/linux/man-pages/man5/hosts.5.html), use `/etc/hosts`. Save the file before clicking the name link. Otherwise the name may lead to a different server.
+3. Open the `device.test:9000` link. The browser checks `device.test` even though the connection goes to `127.0.0.1`. If a warning remains, check the name, root and validity dates before continuing.
+
+For the [first certificate](#issue-and-test-your-first-certificate), both `localhost` and `127.0.0.1` are on the certificate, so you can skip the hosts file step. Remove any temporary hosts entry and trusted root when you finish. The built-in check needs neither change.
+
+## Deploy a server certificate
+
+A private certificate authority signs certificates for your clients to trust. Install its **public root** only on clients that should accept certificates from that authority. Check the root fingerprint against the authority page before trusting it. Remove the root from test clients when you no longer need it.
+
+Choose files according to the destination software. Privacy-Enhanced Mail (PEM) files contain text. A `.cer` file contains the same public certificate in binary form.
+
+| Where to look | File | Use |
+| --- | --- | --- |
+| Authority | Root certificate, PEM or binary `.cer` | Configure trust on a client. |
+| Authority | SharkSSL trust list (binary) | Load the public root on a SharkSSL client. |
+| Authority | SharkSSL CA header (.h) | Compile the same public trust list into a C client. |
+| Certificate | Server certificate, PEM or binary `.cer` | Install the server identity. |
+| Certificate | Complete certificate chain, PEM | Supply the server certificate followed by the root when the destination requests both. |
+| Certificate | Private key, PEM | Install alongside the corresponding server certificate. |
+| Certificate | SharkSSL certificate and key (.bin) | Load the server certificate and its private key together from a binary file. |
+| Certificate | SharkSSL server certificate header (.h) | Compile the server certificate and its private key into a C server. |
+
+**Every file under Downloads with a private key contains the unencrypted server key.** Keep the PEM key, SharkSSL server binary and server header out of source control and remove extra copies. Anyone who can extract that key from a file, build artifact or firmware image can impersonate the server. Each key download requires a form from your current browser session and creates an audit record. Authority private keys cannot be downloaded.
+
+**Issue certificate** generates a key using the same algorithm and size as the root. You can choose elliptic curves P-256 or P-384, or the RSA public-key algorithm with 2048 or 3072 bits. Client authentication, code signing, IPv6 certificate addresses, intermediate authorities and combined `.p12` or `.pfx` files are outside its scope. The detail pages separate the issuance record from selected fields Mako Server read from the certificate.
+
+## Use the headers in SharkSSL C code
+
+Download the header for each device's role. The two examples use separate programs. Pass an initialized `SharkSsl` object to the appropriate function before creating connections. Check the return value and stop setup on failure.
+
+### Client
+
+Under **Certificate authorities**, open the authority that issued the server certificate. Select **SharkSSL CA header (.h)** and save it as `ca.h`. CA stands for certificate authority. This file contains only the public trust list.
+
+```c
+#include "SharkSSL.h"
+#include "ca.h"
+
+int installTrust(SharkSsl *client)
+{
+   return SharkSsl_setCAListEx(client, certmgr_ca_list, sizeof certmgr_ca_list);
 }
 ```
 
-The first four settings are standard Mako Server options used by this application setup:
+After the handshake, use `SharkSslCon_trusted` with the expected server name and check the trust result before sending application data. Enable date checking and supply a reliable clock.
 
-| Option | Purpose |
-|---|---|
-| `host` | Make Mako Server listen only on `127.0.0.1`, keeping Certificate Manager local. |
-| `port` | HTTP port used to open the application. |
-| `sslport` | Set to `0` when Mako Server's separate secure web listener is not configured. |
-| `dbdir` | Optional base directory for SQLite data. It must already exist. Certificate Manager uses its `data/certmgr.sqlite.db` file. |
+### Server
 
-These are all Certificate Manager-specific options:
+Under **Certificates**, open the server certificate and find **Downloads with a private key**. Choose one of the following files. Each contains the server certificate and matching private key.
 
-| Option | Default | Accepted values and meaning |
-|---|---:|---|
-| `keyMode` | `"unique"` | `"unique"` keeps new keys bound to this computer and is the recommended choice for a local installation. `"global"` supports planned database portability within the same administrator-configured Mako Server trust domain. See [Key and database safety](#key-and-database-safety). |
-| `testAddress` | `"127.0.0.1"` | This-computer-only address used by the temporary certificate-test listener. External addresses are rejected. |
-| `testPort` | `9000` | First secure test port to try; integer from 1024 through 65535. |
-| `testPortCount` | `20` | Number of consecutive test ports to try; integer from 1 through 100. The resulting range must not exceed 65535. |
-| `busyTimeout` | `3000` | SQLite busy timeout in milliseconds; integer from 100 through 30000. |
-| `maxAuthorities` | `100` | Maximum number of authority records; integer from 1 through 10000. |
-| `maxCertificatesPerAuthority` | `10000` | Maximum issued-certificate records per authority; integer from 1 through 1000000. |
+- **SharkSSL certificate and key (.bin)** is for a server that loads its identity from a file or a separate flash region. Pass the bytes and their full length to `SharkSsl_addCertificateEx`. Keep the buffer valid and unchanged until the SharkSSL object is destroyed.
+- **SharkSSL server certificate header (.h)** contains the same bytes in a C array. To compile them into the server, save the file as `server.h` in a protected build directory and use the following example.
 
-Choose the protection mode before creating the first authority. For a database intended to stay on one computer, keep the default `"unique"` setting. For planned portability, select `"global"`, use a new empty `dbdir`, and restart Mako Server before creating the first authority. Global mode does not make the application remotely accessible.
+```c
+#include "SharkSSL.h"
+#include "server.h"
+
+int installIdentity(SharkSsl *server)
+{
+   return SharkSsl_addCertificateEx(server, certmgr_server_cert, sizeof certmgr_server_cert);
+}
+```
+
+Each header defines a `static const unsigned char` array. Include it in one C source file to avoid duplicate copies. Renaming a file leaves the array name unchanged. Use a separate identity for each device. When you replace the server certificate, update the binary file or rebuild with the new header. Clients can keep the same trust list if the issuing root stays the same.
+
+The examples use the length-checked SharkSSL functions. For older versions, see the [SharkSSL certificate management guide](https://realtimelogic.com/ba/doc/en/C/shark/certmanagement.html) for the corresponding `SharkSsl_setCAList` and `SharkSsl_addCertificate` calls.
+
+## Configure Mako Server
+
+The included [mako.conf](mako.conf) binds the administration page to `127.0.0.1` on port `9357`. The separate secure administration port is disabled. A temporary test uses its own secure port.
+
+| Mako Server option | Type | Setting |
+| --- | --- | --- |
+| `host` | String | Keep `"127.0.0.1"` for local administration. |
+| `port` | Integer | The example uses `9357`. Choose an available web port. |
+| `sslport` | Integer | The example uses `0` to disable this port. |
+| `dbdir` | Optional string | Existing base directory for the `data/` subdirectory. If omitted, Mako Server uses its standard data location. On Windows, use a path such as `/C/ProgramData/RealTimeLogic/CertificateManager`. |
+
+To change an application setting, add an optional `certmgr` table to `mako.conf` and restart Mako Server. For example, to reserve a different range for certificate tests, add
+
+```lua
+-- Try ports 9500 through 9504 when starting the local test listener.
+certmgr = { testPort = 9500, testPortCount = 5 }
+```
+
+All entries are optional. Omitted settings keep their defaults.
+
+| Option | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `keyMode` | String | `"unique"` | Protect new keys for this computer. Use `"global"` only for planned portability within a configured trust domain. |
+| `testAddress` | String | `"127.0.0.1"` | Numeric loopback address on this computer. |
+| `testPort` | Integer | `9000` | First secure test port, 1024 to 65535. |
+| `testPortCount` | Integer | `20` | Number of consecutive ports to try, 1 to 100. The last port cannot exceed 65535. |
+| `busyTimeout` | Integer | `3000` | SQLite wait time in milliseconds, 100 to 30000. |
+| `maxAuthorities` | Integer | `100` | Authority record limit, 1 to 10000. |
+| `maxCertificatesPerAuthority` | Integer | `10000` | Certificate records per authority, 1 to 1000000. Includes failed and pending requests. |
 
 ## Key and database safety
 
-The Certificate Authority (CA) private key is the most sensitive part of a private certificate system. It is the secret that lets an authority sign new certificates. Anyone who obtains it could create certificates that appear to come from that authority.
+The startup log shows the location of `certmgr.sqlite.db`. Keep it outside `www/` and restrict access to the account running Mako Server. It holds certificates, audit records, encrypted private keys and references to keys that Mako Server can recreate.
 
-In the recommended unique mode, a new elliptic-curve authority key can remain behind Mako Server's key-protection interface instead of being stored in the database. Authority keys that must be stored are protected with authenticated encryption. In every case, Certificate Manager uses the authority key only for signing and does not provide a page, action, or download route for it. You can safely distribute the public root certificate without distributing the private key.
+- **Unique mode** is the default. When Mako Server provides the required signing service, the database stores only a reference for each new elliptic-curve authority key. Mako Server recreates the key on this computer when needed. It protects other stored keys, including all server keys, with authenticated encryption tied to this computer.
+- **Global mode** protects new keys with authenticated encryption shared within an administrator-configured Mako Server trust domain. Choose this mode before creating the first authority if you need recovery on another computer. Use a new, empty `dbdir` and test recovery with the intended installation.
 
-### How authority keys are protected
+Changing the setting or upgrading Mako Server leaves existing records under their original protection. A database with device-bound authority references cannot start in global mode or on a build missing the signing service. Restore the original configuration to continue using that database. Creating a replacement authority requires distributing a new public root.
 
-Several safeguards work together:
+For an offline backup, stop Mako Server, copy the complete database to protected storage and preserve the installation identity or trust-domain configuration needed to recover the keys. Test a restore in isolation. A unique-mode database copy alone cannot recover those keys on another computer.
 
-| Safeguard | What it means |
-|---|---|
-| No authority-key export | Certificate Manager never offers the authority private key for download. Certificate downloads contain only public information. |
-| TPM-backed elliptic-curve authorities | With `keyMode="unique"` and a Mako Server that provides `ba.tpm.createcertificate`, a new elliptic-curve authority key stays behind Mako Server's Trusted Platform Module (TPM) protection interface. SQLite stores only an internal key reference. It does not store the authority private-key bytes. |
-| Authenticated encryption for other authority keys | RSA authority keys, global-mode elliptic-curve authority keys, and elliptic-curve authority keys created with an older Mako Server are encrypted before entering SQLite. Mako Server uses authenticated encryption, which both hides the key and detects a modified key record. |
-| Use only when signing | An authority key is used only when the authority is created or when you deliberately issue a certificate. A TPM-backed key is selected by its internal name. An encrypted key is decrypted in memory for the signing operation and is not returned to the browser. |
-| Local administration boundary | The application rejects connections that do not originate from the same computer. The temporary certificate-test listener is also restricted to the same computer. Keep `host="127.0.0.1"` and the default `testAddress="127.0.0.1"`. |
-| Protected browser actions | Operations that change data require a form submitted from the current browser session. Server private-key downloads require the same protection and create an audit event. There is no corresponding authority-key action. |
+If **Issue certificate** stops after reserving a serial number, the next startup marks that record as failed. An interrupted **Sign Certificate** operation can leave a reservation in the audit log without a completion event. Serial numbers are never reused. A gap is expected after a failed request.
 
-These controls prevent routine browsing, certificate downloads, database inspection, and accidental form requests from exposing an authority key. Local-only access does not replace operating-system security, so run Mako Server under a trusted account and protect access to the computer.
+## Other ways to run the application
 
-### Choosing `unique` or `global`
-
-For most local installations, keep the default:
-
-```lua
-certmgr={
-   keyMode="unique"
-}
-```
-
-Unique mode binds private-key recovery to this computer:
-
-- New elliptic-curve authority keys use the TPM-backed method when the required Mako Server function is available.
-- RSA authority keys, server keys, and compatible encrypted records use encryption derived specifically for this computer.
-- Copying the database to a different computer does not produce an operational Certificate Manager installation because that computer cannot recreate or decrypt the protected keys.
-
-Use `keyMode="global"` only when you have deliberately configured multiple Mako Server installations to share the required trust-domain protection. Global mode stores new authority keys as authenticated ciphertext so the database can be moved within that configured trust domain. The database remains sensitive and still requires restricted file access.
-
-### Upgrading Mako Server
-
-An upgrade does not silently replace or convert an existing authority key:
-
-- An elliptic-curve authority created by an older Mako Server remains an encrypted record and continues using its stored unique or global protection mode.
-- New elliptic-curve authorities created after upgrading can use TPM-backed protection when `keyMode="unique"` and `ba.tpm.createcertificate` is available.
-- A database can therefore contain both older encrypted authorities and newer TPM-backed authorities.
-
-An existing authority cannot be converted to a different private key while preserving the same root certificate. Creating a replacement authority creates a new root certificate, which must be installed on every system that should trust it.
-
-If a database contains a TPM-backed authority, Certificate Manager rejects a later change from `keyMode="unique"` to `keyMode="global"` during startup. To move to global mode, create a new empty database and create new authorities there. The startup message states that the database must be rebuilt.
-
-### Protecting and backing up the database
-
-Certificate Manager stores `certmgr.sqlite.db` in Mako Server's configured data directory. The database contains public certificates, issuance records, audit events, encrypted private keys, and TPM key references. Treat it as an administrative security file even though private-key records are protected.
-
-For a dependable backup:
-
-1. Stop Mako Server so the SQLite database is not being updated.
-2. Copy the complete `certmgr.sqlite.db` file to storage with restricted access.
-3. Preserve the Mako Server computer identity or configured trust-domain protection required by the selected `keyMode`.
-4. Test restoration in an isolated environment before relying on the backup.
-
-A unique-mode database is suitable for recovery on the same protected computer, but it is not a portable disaster-recovery copy for another computer. If cross-computer recovery is a requirement, configure global mode with a new database before creating the first authority.
-
-### Handling exported server private keys
-
-Authority private keys cannot be exported. An issued server certificate is different because the destination server needs its matching private key. Certificate Manager therefore provides a separate, explicit server-key download from the certificate detail page.
-
-The downloaded PEM file is intentionally not password-protected so a server can load it without waiting for someone to enter a password. Save it directly to the protected deployment location, restrict access to the server account, and remove unnecessary copies from browser download folders, transfer media, email, and backups.
-
-## Package as `certmgr.zip`
-
-From inside the `www` directory, create or update the archive with:
-
-```bash
-zip -D -q -u -r -9 ../certmgr .
-```
-
-This places the application contents at the ZIP root and creates `certmgr.zip` in the repository root. Mutable SQLite data remains outside the archive. Since `-u` updates an existing archive, remove an old `certmgr.zip` first when files have been deleted and you need a clean package.
-
-From the repository root, run the packaged application with:
+To use [the /certmgr/ address](http://127.0.0.1:9357/certmgr/), stop the first instance and run
 
 ```powershell
+# Mount the same application below /certmgr/ on the local server.
+mako -c mako.conf -lcertmgr::www
+```
+
+To create a package with the `zip` utility, start in the repository root and use a new archive name so it contains no obsolete files.
+
+```bash
+# Include the hidden .preload and .lua resources at the archive root.
+(cd www && zip -q -r ../certmgr.zip .)
+# Leave the configuration and writable database outside the package.
 mako -c mako.conf -l::certmgr.zip
 ```
 
-The same package can be mounted below `/certmgr/` with `-lcertmgr::certmgr.zip`.
+For a packaged application under `/certmgr/`, use `-lcertmgr::certmgr.zip`.

@@ -2,23 +2,146 @@
 local certificates,err=app.store.listCertificates()
 local status=app.listener.status()
 local csrf=app.security.csrfToken(request)
+local html=app.util.html
+
+local function browserName(name)
+   if not app.util.hostIsDns(name) then return false end
+   local last=name:match("[^.]+$")
+   if last == "localhost" then
+      return status.address == "127.0.0.1" or status.address == "::1" or status.address == "0:0:0:0:0:0:0:1"
+   end
+   -- Browsers try to parse names ending in a number as IPv4.
+   return not last:match("^%d+$") and not last:match("^0[xX]%x*$")
+end
 ?>
 <section class="page">
-  <header class="page-header"><div><p class="eyebrow">Certificate check</p><h1>Test a server certificate</h1>
-  <p>Temporarily uses one issued certificate on a secure Mako Server listener available only from this computer.</p></div></header>
-  <?lsp if err then ?><div class="alert alert-error"><?lsp=app.util.html(err)?></div><?lsp end ?>
-  <?lsp if status.running then local url='https://'..status.common_name..':'..status.port..app.base ?>
-  <div class="alert alert-success"><strong>Listener running:</strong> <?lsp=app.util.html(status.address)?>:<?lsp=status.port?> using <?lsp=app.util.html(status.common_name)?>.
-  <a href="<?lsp=app.util.html(url)?>" target="_blank" rel="noopener">Open secure test page</a></div>
-  <form method="post" action="<?lsp=app.base?>actions/stop-test" hx-post="<?lsp=app.base?>actions/stop-test" hx-target="#main"><input type="hidden" name="csrf" value="<?lsp=csrf?>"><button class="button button-danger" type="submit">Stop listener</button></form>
-  <?lsp else ?>
-  <div class="alert alert-neutral">The test listener is stopped.</div>
-  <?lsp end ?>
-  <article class="panel"><div class="panel-heading"><h2>Available certificates</h2></div>
-  <?lsp local any=false for _,certificate in ipairs(certificates or {}) do if certificate.status == 'active' then any=true ?>
-    <div class="test-row"><div><strong><?lsp=app.util.html(certificate.label)?></strong><span><?lsp=app.util.html(certificate.common_name)?> · <?lsp=app.view.algorithm(certificate.algorithm)?></span></div>
-    <form method="post" action="<?lsp=app.base?>actions/start-test" hx-post="<?lsp=app.base?>actions/start-test" hx-target="#main"><input type="hidden" name="csrf" value="<?lsp=csrf?>"><input type="hidden" name="certificate" value="<?lsp=certificate.id?>"><button class="button button-secondary" type="submit">Start test</button></form></div>
-  <?lsp end end if not any then ?><div class="empty"><p>No active server certificate is available.</p></div><?lsp end ?>
+  <header class="page-header">
+    <div><p class="eyebrow">Local connection</p><h1>Test a server certificate</h1>
+      <p>Start a local server and let Mako Server check the certificate and the connection.
+      Starting another test replaces the current one.</p></div>
+  </header>
+  <?lsp if err then ?><div class="alert alert-error" role="alert">Cannot read the certificate list.</div><?lsp end ?>
+  <?lsp if status.running then
+     local certUrl=app.base.."certificate.html?id="..ba.urlencode(status.certificate_id)
+     local address=status.address:find(":",1,true) and "["..status.address.."]" or status.address
+     local target=address..":"..status.port
+     local testUrl="https://"..target..app.base
+     local activeCert,hostName,hasAddress
+     for _,item in ipairs(certificates or {}) do
+        if item.id == status.certificate_id then activeCert=item break end
+     end
+     local names=activeCert and app.util.safeJsonDecode(activeCert.san_json)
+     local known=type(names) == "table" and #names > 0 and app.util.validId(activeCert.authority_id)
+     if known then
+        for _,name in ipairs(names) do
+           if name == "IP:"..status.address then
+              hasAddress=true
+           elseif browserName(name) and (name == status.common_name or not hostName or
+                  (hostName ~= status.common_name and name == "localhost")) then
+              hostName=name
+           end
+        end
+     end
+     local localName=hostName and hostName:match("[^.]+$") == "localhost"
+     local hostTarget=hostName and hostName..":"..status.port
+  ?>
+  <article class="panel">
+    <div class="panel-heading">
+      <div><h2><a href="<?lsp=html(certUrl)?>"><?lsp=html(status.common_name)?></a></h2>
+        <p>Listening on <a href="<?lsp=html(testUrl)?>" target="_blank" rel="noopener noreferrer"><?lsp=html(target)?></a>
+        since <?lsp=app.view.date(status.started_at)?></p></div>
+      <form method="post" action="<?lsp=app.base?>actions/stop-test" hx-post="<?lsp=app.base?>actions/stop-test" hx-target="#main">
+        <input type="hidden" name="csrf" value="<?lsp=csrf?>">
+        <button class="button button-danger" type="submit">Stop listener</button>
+      </form>
+    </div>
+    <?lsp if status.hybrid then ?>
+    <div class="alert alert-success" role="status"><strong>Hybrid key exchange verified</strong>
+      <p>Mako Server verified the issuing root, server name and validity period for this local connection.</p>
+    </div>
+    <dl class="detail-grid">
+      <dt>Protocol</dt><dd>TLS 1.3</dd>
+      <dt>Key exchange</dt><dd><code><?lsp=html(status.hybrid.group)?></code></dd>
+      <dt>Encryption</dt><dd><?lsp=html(status.hybrid.cipher)?></dd>
+    </dl>
+    <?lsp elseif status.checkError then ?>
+    <div class="alert alert-warn" role="status"><strong>Hybrid key exchange unconfirmed</strong>
+      <p><?lsp=html(status.checkError)?> The listener is still running. Check the certificate and Mako Server’s hybrid TLS support, then try again.</p>
+    </div>
+    <?lsp else ?>
+    <p role="status">Checking the connection. Refresh to see the result.</p>
+    <?lsp end ?>
+    <div class="browser-test">
+      <p>Open <a href="<?lsp=html(testUrl)?>" target="_blank" rel="noopener noreferrer"><?lsp=html(target)?></a> in your browser.
+      <?lsp if hasAddress then ?>
+        Expect a certificate warning unless your browser trusts the issuing root certificate.
+      <?lsp elseif known then ?>
+        Expect a certificate warning because this certificate does not cover <code><?lsp=html(status.address)?></code>,
+        even if your browser trusts the issuing root.
+      <?lsp else ?>
+        Your browser may warn if the address is missing from the certificate or the issuing root is untrusted.
+      <?lsp end ?></p>
+      <details>
+        <summary>How to avoid a certificate warning<?lsp if hostName then ?> for <?lsp=html(hostName)?><?lsp end ?></summary>
+        <?lsp if not known then ?>
+        <p>Reload the page to check the certificate’s names and issuing root before continuing.</p>
+        <?lsp elseif not hasAddress and not hostName then ?>
+        <p>A hosts file entry cannot change a numeric address. Issue a certificate for a host name such as
+          <code>device.test</code> and start a new test. Your browser must also trust the issuing root.</p>
+        <?lsp else ?>
+        <p>The built-in check needs no setup. For a browser test, install a root only on a computer you control.
+          Your browser can then trust other certificates from this authority.</p>
+        <ol>
+          <li><a href="<?lsp=html(app.base.."downloads/authority/"..activeCert.authority_id..".cer")?>">Download the public root certificate (.cer)</a>.
+            Compare its SHA-256 fingerprint with the one on the <a href="<?lsp=html(app.base.."authority.html?id="..activeCert.authority_id)?>" target="_blank" rel="noopener noreferrer"><?lsp=html(activeCert.authority_name)?></a>
+            authority page. If they match and you trust this authority, install the certificate as a trusted root for your browser.
+            On Windows, choose <strong>Current User</strong> and <strong>Trusted Root Certification Authorities</strong>.</li>
+          <?lsp if hasAddress then ?>
+          <li>You can now use the listening address above without editing your hosts file.</li>
+          <?lsp end ?>
+          <?lsp if hostName and not localName then ?>
+          <li>To test by name, edit your computer’s hosts file as an administrator.
+            On Windows, open <code>C:\Windows\System32\drivers\etc\hosts</code>. On macOS or Linux, open <code>/etc/hosts</code>.
+            Add this line and save the file.
+            <code class="hosts-entry"><?lsp=html(status.address.." "..hostName)?></code></li>
+          <?lsp end ?>
+          <?lsp if hostName then ?>
+          <li><?lsp if localName then ?>Open<?lsp else ?>After saving the hosts entry, open<?lsp end ?>
+            <a href="<?lsp=html("https://"..hostTarget..app.base)?>" target="_blank" rel="noopener noreferrer"><?lsp=html(hostTarget)?></a>.
+            <?lsp if localName then ?>This name normally works without a hosts file entry.
+            <?lsp else ?>Without that entry, this link may take you to a different server.<?lsp end ?></li>
+          <?lsp end ?>
+        </ol>
+        <p class="muted">If a warning remains, stop and check the name and root. Remove temporary roots and hosts entries when you finish.</p>
+        <?lsp end ?>
+      </details>
+    </div>
   </article>
-  <div class="alert alert-warn small"><strong>Server-name setup:</strong> if the primary server name is not localhost, map it to 127.0.0.1 in this computer's hosts file before opening the test page. The listener cannot be reached from another computer.</div>
+  <?lsp end ?>
+  <article class="panel">
+    <div class="panel-heading"><div><h2>Hybrid post-quantum cryptography (PQC)</h2>
+      <p>Transport Layer Security (TLS) 1.3 can combine a traditional key exchange with the post-quantum method ML-KEM.
+      This protects the connection. Your certificate still uses its original elliptic-curve or RSA signature.
+      Other clients can negotiate a different exchange.</p></div></div>
+    <?lsp local any=false
+    for _,certificate in ipairs(certificates or {}) do
+       if app.view.state(certificate) == "active" then
+          any=true
+          local current=status.certificate_id == certificate.id
+    ?>
+    <div class="test-row">
+      <div><strong><?lsp=html(certificate.label)?></strong>
+        <span><?lsp=html(certificate.common_name)?> · <?lsp=html(certificate.authority_name)?> · Serial <?lsp=html(certificate.serial)?> · <?lsp=html(app.view.algorithm(certificate.algorithm))?></span>
+      </div>
+      <form method="post" action="<?lsp=app.base?>actions/start-test" hx-post="<?lsp=app.base?>actions/start-test" hx-target="#main">
+        <input type="hidden" name="csrf" value="<?lsp=csrf?>">
+        <input type="hidden" name="certificate" value="<?lsp=html(certificate.id)?>">
+        <button class="button button-secondary" type="submit"><?lsp=current and "Test again" or "Start test"?></button>
+      </form>
+    </div>
+    <?lsp end end if not any and not err then ?>
+    <div class="empty"><p>No server certificate is currently valid.</p>
+      <a class="button button-primary" href="<?lsp=app.base?>issue.html">Issue certificate</a></div>
+    <?lsp end ?>
+  </article>
 </section>

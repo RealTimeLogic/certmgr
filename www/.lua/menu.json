@@ -2,6 +2,7 @@
   {"name":"Overview","href":"index.html","mark":"O"},
   {"name":"Certificate authorities","href":"authorities.html","mark":"A"},
   {"name":"Issue certificate","href":"issue.html","mark":"+"},
+  {"name":"Sign Certificate","href":"sign.html","mark":"S"},
   {"name":"Certificates","href":"certificates.html","mark":"C"},
   {"name":"Test certificate","href":"test.html","mark":"T"},
   {"name":"About","href":"about.html","mark":"?"},

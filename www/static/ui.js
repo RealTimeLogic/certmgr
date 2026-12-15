@@ -1,5 +1,6 @@
 (function () {
   "use strict";
+  document.documentElement.classList.add("js");
   var connectionWarningDismissed = false;
   var failedRequestUrl = window.location.href;
   var connectionWarningKind = "";
@@ -12,8 +13,17 @@
   function updateNavigation() {
     var current = window.location.pathname.toLowerCase();
     if (current.endsWith("/")) current += "index.html";
+    var params = new URLSearchParams(window.location.search);
+    var authority = params.get(current.endsWith("/authority.html") ? "id" : "ca");
+    var filter = /^[0-9a-f]{32}$/.test(authority) ? "?ca=" + authority : "";
     document.querySelectorAll(".nav-link").forEach(function (link) {
-      var path = new URL(link.href, window.location.href).pathname.toLowerCase();
+      // Partial page navigation leaves the sidebar in place.
+      if (link.hasAttribute("data-authority-link") && link.search !== filter) {
+        link.search = filter;
+        link.setAttribute("hx-get", link.pathname + filter);
+        if (window.htmx) window.htmx.process(link);
+      }
+      var path = link.pathname.toLowerCase();
       var active = path === current ||
         (current.endsWith("/authority.html") && path.endsWith("/authorities.html")) ||
         (current.endsWith("/certificate.html") && path.endsWith("/certificates.html"));
@@ -24,6 +34,8 @@
   }
   function updatePageState() {
     updateNavigation();
+    var authority = document.querySelector('#main select[name="authority"]');
+    if (authority) updateValidity(authority);
     var heading = document.querySelector("#main h1");
     if (heading) document.title = heading.textContent.trim() + " · Certificate Manager";
   }
@@ -42,6 +54,7 @@
     var detail = event && event.detail;
     var pathInfo = detail && detail.pathInfo;
     var requestConfig = detail && detail.requestConfig;
+    if (requestConfig && requestConfig.verb === "post") return window.location.href;
     var source = (detail && detail.elt) || (event && event.target);
     var candidate = (pathInfo && (pathInfo.finalRequestPath || pathInfo.requestPath)) ||
       (requestConfig && requestConfig.path) ||
@@ -155,6 +168,107 @@
     }
     if (event.target.closest(".nav-link") && window.matchMedia("(max-width: 760px)").matches) closeMenu();
   });
+  function updateValidity(select) {
+    if (!select.selectedOptions.length) return;
+    var days = select.form.elements.days;
+    days.max = select.selectedOptions[0].dataset.days;
+    if (days.value === days.defaultValue) {
+      days.defaultValue = String(Math.min(397, Number(days.max)));
+      days.value = days.defaultValue;
+    }
+  }
+  // The file picker and drop target populate the same plain-text form used
+  // without JavaScript. Only submit the request when the operator asks.
+  var csrRead = 0;
+  function resetCsrStatus(form) {
+    var error = form.querySelector("[role=alert]");
+    if (error) error.remove();
+    var drop = form.querySelector("[data-csr-drop]");
+    drop.classList.remove("has-error");
+    return drop;
+  }
+  async function readCsr(form, files) {
+    var serial = ++csrRead;
+    var drop = resetCsrStatus(form);
+    var text = form.elements.csr;
+    var status = drop.querySelector("[role=status]");
+    var file = files[0];
+    text.value = "";
+    if (files.length !== 1 || !file.size || file.size > text.maxLength) {
+      drop.classList.add("has-error");
+      status.textContent = "Choose one PEM request up to 8 KB.";
+      return;
+    }
+    status.textContent = "Reading request…";
+    var pem;
+    try { pem = (await file.text()).trim(); } catch (_) { pem = ""; }
+    if (serial !== csrRead || !form.isConnected) return;
+    if (!/^-----BEGIN ((?:NEW )?CERTIFICATE REQUEST)-----\s+[A-Za-z0-9+/=\s]+-----END \1-----$/.test(pem)) {
+      drop.classList.add("has-error");
+      status.textContent = "Select a PEM certificate signing request. Never submit a private key.";
+      return;
+    }
+    text.value = pem;
+    status.textContent = file.name + " loaded for review";
+  }
+  document.addEventListener("input", function (event) {
+    if (!event.target.matches('[data-csr-form] textarea[name="csr"]')) return;
+    ++csrRead;
+    // A multi-line paste can generate more input events after we clear it.
+    if (!event.target.value && event.target.form.querySelector(".csr-drop.has-error")) return;
+    var drop = resetCsrStatus(event.target.form);
+    if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(event.target.value)) {
+      event.target.value = "";
+      drop.classList.add("has-error");
+      drop.querySelector("[role=status]").textContent = "Private key removed. Paste only the certificate signing request.";
+      return;
+    }
+    drop.querySelector("[role=status]").textContent = "One PEM text file (.csr or .pem), up to 8 KB";
+  });
+  ["dragover", "dragleave", "drop"].forEach(function (type) {
+    document.addEventListener(type, function (event) {
+      var drop = document.querySelector("[data-csr-drop]");
+      if (!drop || !event.dataTransfer) return;
+      if (type !== "dragleave" && !Array.from(event.dataTransfer.types).includes("Files")) return;
+      event.preventDefault();
+      drop.classList.toggle("is-over", type === "dragover");
+      if (type === "drop") readCsr(drop.closest("form"), event.dataTransfer.files);
+    });
+  });
+  document.addEventListener("submit", function (event) {
+    var form = event.target;
+    if (!form.matches("[data-sign-csr]")) return;
+    form.querySelector("button").disabled = true;
+    form.querySelector("[role=status]").textContent = "Download requested. Check your browser’s downloads.";
+  });
+  document.addEventListener("change", function (event) {
+    if (event.target.matches("[data-csr-file]") && event.target.files.length) {
+      readCsr(event.target.form, event.target.files);
+      event.target.value = "";
+    }
+    if (event.target.matches('select[name="authority"]')) updateValidity(event.target);
+  });
+  document.addEventListener("htmx:beforeSwap", function (event) {
+    var detail = event.detail;
+    var form = detail.requestConfig && detail.requestConfig.elt;
+    if (!form || form.tagName !== "FORM" || detail.xhr.status < 400) return;
+    var doc = new DOMParser().parseFromString(detail.xhr.responseText, "text/html");
+    var message = doc.querySelector('[role="alert"]');
+    if (!message) return;
+    // Keep the form, including the operator's values, available for correction.
+    detail.shouldSwap = false;
+    detail.isError = false;
+    var alert = form.querySelector("[role=alert]");
+    if (!alert) {
+      alert = document.createElement("div");
+      alert.className = "alert alert-error";
+      alert.setAttribute("role", "alert");
+      alert.tabIndex = -1;
+      form.prepend(alert);
+    }
+    alert.textContent = message.textContent;
+    alert.focus();
+  });
   document.addEventListener("htmx:afterSwap", function () {
     updatePageState();
     closeMenu();
@@ -182,7 +296,7 @@
     );
   }, true);
   document.addEventListener("htmx:timeout", function (event) {
-    showConnectionWarning("Request timed out", "The server did not respond within 10 seconds. Try again.", event);
+    showConnectionWarning("Request timed out", "Check the current status before submitting the form again.", event);
   }, true);
   document.addEventListener("htmx:responseError", function (event) {
     showConnectionWarning(

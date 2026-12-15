@@ -8,8 +8,9 @@ local protection=app.config.keyMode == "unique" and "Bound to this computer" or 
   <header class="page-header">
     <div><p class="eyebrow">Private certificate workspace</p><h1>Certificate Manager</h1>
     <p>Create private certificate authorities and server certificates using Mako Server's built-in certificate services.</p></div>
-    <a class="button button-primary" href="<?lsp=app.base?>issue.html<?lsp=authority and '?ca='..ba.urlencode(authority.id) or ''?>"
-      hx-get="<?lsp=app.base?>issue.html<?lsp=authority and '?ca='..ba.urlencode(authority.id) or ''?>" hx-target="#main" hx-push-url="true">Issue certificate</a>
+    <?lsp if authority and app.validate.maxDays(authority)>0 then local issue=app.base.."issue.html?ca="..authority.id ?>
+    <a class="button button-primary" href="<?lsp=issue?>" hx-get="<?lsp=issue?>" hx-target="#main" hx-push-url="true">Issue certificate</a>
+    <?lsp end ?>
   </header>
   <?lsp if statsErr or authorityErr then ?>
     <div class="alert alert-error"><?lsp=app.util.html(statsErr or authorityErr)?></div>
@@ -18,7 +19,7 @@ local protection=app.config.keyMode == "unique" and "Bound to this computer" or 
     <article class="metric"><span>Authorities</span><strong><?lsp=app.util.html(stats and stats.authorities or 0)?></strong></article>
     <article class="metric"><span>Active certificates</span><strong><?lsp=app.util.html(stats and stats.certificates or 0)?></strong></article>
     <article class="metric"><span>Failed issuances</span><strong><?lsp=app.util.html(stats and stats.failed or 0)?></strong></article>
-    <article class="metric"><span>Certificate test</span><strong class="metric-text"><?lsp=listener.running and ('Port '..listener.port) or 'Stopped'?></strong></article>
+    <article class="metric"><span>Certificate test</span><strong class="metric-text"><a href="<?lsp=app.base?>test.html"><?lsp=listener.running and ('Port '..listener.port) or 'Test a connection'?></a></strong></article>
   </div>
   <div class="content-grid">
     <article class="panel">
@@ -28,20 +29,20 @@ local protection=app.config.keyMode == "unique" and "Bound to this computer" or 
         <div class="authority-summary"><div class="authority-avatar">ROOT</div><div><h3><?lsp=app.util.html(authority.name)?></h3>
         <p><?lsp=app.util.html(app.view.algorithm(authority.algorithm))?> · <?lsp=app.util.html(authority.hash_algorithm:upper())?></p></div></div>
         <dl class="detail-grid compact"><dt>Expires</dt><dd><?lsp=app.view.date(authority.not_after)?></dd>
-        <dt>Issued</dt><dd><?lsp=app.util.html(authority.issued_count or 0)?></dd><dt>Next serial</dt><dd><?lsp=app.util.html(authority.next_serial)?></dd>
+        <dt>Stored certificates</dt><dd><?lsp=app.util.html(authority.issued_count or 0)?></dd><dt>Next serial</dt><dd><?lsp=app.util.html(authority.next_serial)?></dd>
         <dt>Private-key protection</dt><dd><?lsp=app.util.html(authority.key_provider == 'tpm' and 'Recreated by this computer when needed' or (authority.key_mode == 'unique' and 'Bound to this computer' or 'Portable within the configured trust domain'))?></dd></dl>
-      <?lsp else ?>
+      <?lsp elseif not authorityErr then ?>
         <div class="empty"><h3>No authority yet</h3><p>Create the first root authority to begin issuing server certificates.</p>
         <a class="button button-primary" href="<?lsp=app.base?>authorities.html" hx-get="<?lsp=app.base?>authorities.html" hx-target="#main" hx-push-url="true">Create authority</a></div>
       <?lsp end ?>
     </article>
     <article class="panel">
-      <div class="panel-heading"><div><p class="eyebrow">Security posture</p><h2>Storage and scope</h2></div></div>
-      <ul class="check-list"><li>Reliable database writes</li><li>Authenticated encryption for stored private keys</li>
+      <div class="panel-heading"><div><p class="eyebrow">Local settings</p><h2>Storage and access</h2></div></div>
+      <ul class="check-list"><li>Authenticated encryption for stored private keys</li>
       <li><?lsp=app.util.html(protection)?> for new keys</li><li>Application and test listener accessible only from this computer</li>
       <li>Protected and audited server-key downloads</li></ul>
       <p class="muted small">Database: certmgr.sqlite.db in the configured Mako database directory</p>
     </article>
   </div>
-  <div class="alert alert-warn"><strong>Current certificate support:</strong> Mako Server creates server certificates for host names and version 4 Internet Protocol addresses, such as 127.0.0.1, and automatically limits them to server authentication. Version 6 addresses, client certificates, and code-signing certificates are not currently available.</div>
+  <div class="alert alert-neutral"><strong>Try a local certificate.</strong> Create an authority, issue a certificate for <code>localhost</code>, then select <strong>Test hybrid connection</strong> to check for post-quantum key exchange. The check uses your public root directly.</div>
 </section>

@@ -9,9 +9,9 @@ local headers={
    ["X-Frame-Options"]="DENY"
 }
 
-function M.dynamicHeaders(response)
+function M.dynamicHeaders(response,private)
    for name,value in pairs(headers) do response:setheader(name,value) end
-   response:setheader("Cache-Control","no-store")
+   response:setheader("Cache-Control",private and "no-store, private" or "no-store")
    response:setheader("Pragma","no-cache")
 end
 
@@ -39,6 +39,11 @@ end
 
 function M.checkPost(request)
    if request:method() ~= "POST" then return nil,"POST is required",405 end
+   local fields={}
+   for name in request:datapairs() do
+      if fields[name] then return nil,"A form field was submitted more than once.",400 end
+      fields[name]=true
+   end
    local session=request:session(false)
    local supplied=request:data"csrf"
    if not session or type(supplied) ~= "string" or

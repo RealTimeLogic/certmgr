@@ -1,11 +1,14 @@
+local minBasVersion=7194
 local basVersion=ba.version()
-assert(basVersion >= 6358,
-   "Certificate Manager requires Mako Server with BAS library 6358 or newer; running BAS library "..tostring(basVersion))
+assert(basVersion >= minBasVersion,
+   "Mako Server is too old. Certificate Manager requires BAS library "..minBasVersion..
+   " or newer. This server has BAS library "..basVersion..".")
 
 app.io=io
 app.dir=dir
 
 app.util=io:dofile(".lua/util.lua")
+app.csr=io:dofile(".lua/csr.lua",app)
 app.base=app.util.baseUri(dir)
 app.config=io:dofile(".lua/config.lua",app)
 app.pki=io:dofile(".lua/pki.lua",app)
@@ -21,6 +24,7 @@ app.store.recoverPending(function(count,err)
    elseif count > 0 then trace("Certificate Manager recovered pending issuances",count) end
 end)
 app.security=io:dofile(".lua/security.lua",app)
+app.hybrid=io:dofile(".lua/hybrid.lua",app)
 app.listener=io:dofile(".lua/listener.lua",app)
 app.view=io:dofile(".lua/view.lua",app)
 app.pkiWorker=ba.thread.create()

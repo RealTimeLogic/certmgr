@@ -24,7 +24,7 @@ end
 
 local function integer(data,name,label,default,min,max)
    local raw=util.trim(data[name])
-   local value=raw == "" and default or tonumber(raw)
+   local value=raw == "" and default or (raw:match("^%d+$") and tonumber(raw))
    if not value or value ~= math.floor(value) or value < min or value > max then
       return nil,string.format("%s must be an integer from %d through %d",label,min,max)
    end
@@ -52,7 +52,6 @@ local function dn(data,commonName)
    if err then return nil,err end
    if value and not value:match("^[^@%s]+@[^@%s]+$") then return nil,"Email address is invalid" end
    result.email=value
-   for key,item in pairs(result) do if item == nil then result[key]=nil end end
    return result
 end
 
@@ -110,16 +109,17 @@ local function normalizeSan(commonName,raw)
             return true
          end
          if prefix ~= "DNS" then return nil,"Use a host name or a version 4 IP address" end
+         if util.hostIsIPv4(name) then return nil,"Enter the address without the DNS: prefix." end
          value=name
       end
       if util.hostIsIPv4(value) then add("IP:"..value) return true end
-      if value:find(":",1,true) then return nil,"Version 6 IP addresses are not currently supported by Mako Server" end
+      if value:find(":",1,true) then return nil,"Use a host name or a version 4 IP address." end
       if value:sub(-1) == "." then return nil,"Server host names must not end with a dot" end
       if not util.hostIsDns(value) then return nil,"Invalid server host name: "..value end
       add(value)
       return true
    end
-   for value in (raw..";"):gmatch("%s*([^,;\r\n]+)%s*[,;\r\n]") do
+   for value in raw:gmatch("[^,;\r\n]+") do
       local ok,err=parse(value)
       if not ok then return nil,err end
    end
@@ -132,9 +132,19 @@ local function normalizeSan(commonName,raw)
    return result,sanText
 end
 
+function M.validity(data,authority)
+   local now=os.time()
+   local maxDays=M.maxDays(authority,now)
+   if maxDays < 1 then return nil,"Choose an authority with more than one day left." end
+   local days,err=integer(data,"days","Validity",math.min(397,maxDays),1,maxDays)
+   if not days then return nil,err end
+   return {days=days,created_at=now,not_before=math.max(now-300,tonumber(authority.not_before)),
+      not_after=now+(days*86400),authority_id=authority.id}
+end
+
 function M.certificate(data,authority)
    local authorityId=util.trim(data.authority)
-   if not authorityId:match("^[0-9a-f][0-9a-f]+$") or #authorityId ~= 32 then
+   if not util.validId(authorityId) then
       return nil,"Select a valid authority"
    end
    if authorityId ~= authority.id then return nil,"Selected authority does not match the request" end
@@ -142,7 +152,8 @@ function M.certificate(data,authority)
    if commonName == "" or #commonName > 253 or util.containsControl(commonName) then
       return nil,"Primary server name or network address is required and must be at most 253 characters"
    end
-   if commonName:find(":",1,true) then return nil,"Version 6 IP addresses are not currently supported by Mako Server" end
+   if commonName:find(":",1,true) then return nil,"Use a host name or a version 4 IP address." end
+   if commonName:sub(-1) == "." then return nil,"Server host names must not end with a dot" end
    if not util.hostIsIPv4(commonName) and not util.hostIsDns(commonName) then
       return nil,"Primary server identity must be a host name or version 4 Internet Protocol address"
    end
@@ -150,32 +161,29 @@ function M.certificate(data,authority)
    local label,err=text(data,"label","Certificate label",64,false)
    if err then return nil,err end
    label=label or commonName
-   local days
-   days,err=integer(data,"days","Validity",397,1,825)
-   if not days then return nil,err end
+   local input
+   input,err=M.validity(data,authority)
+   if not input then return nil,err end
    local subject
    subject,err=dn(data,commonName)
    if not subject then return nil,err end
    local sans,sanText=normalizeSan(commonName,data.san or "")
    if not sans then return nil,sanText end
-   local now=os.time()
-   local notAfter=now+(days*86400)
-   if notAfter >= tonumber(authority.not_after) then
-      return nil,"Certificate validity must end before the authority expires"
-   end
-   return {
-      id=util.newId(),
-      authority_id=authorityId,
-      label=label,
-      common_name=commonName,
-      dn=subject,
-      san_list=sans,
-      san=sanText,
-      days=days,
-      created_at=now,
-      not_before=now-300,
-      not_after=notAfter
-   }
+   input.id=util.newId()
+   input.label=label
+   input.common_name=commonName
+   input.dn=subject
+   input.san_list=sans
+   input.san=sanText
+   return input
+end
+
+function M.maxDays(authority,now)
+   -- A server certificate must expire strictly before its issuer.
+   now=now or os.time()
+   if (authority.status and authority.status ~= "active") or
+      (authority.not_before and tonumber(authority.not_before) > now) then return 0 end
+   return math.min(825,(tonumber(authority.not_after)-now-1)//86400)
 end
 
 return M

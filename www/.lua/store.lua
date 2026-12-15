@@ -250,17 +250,50 @@ function M.validateKeyConfiguration(hasTpmCertificateApi)
    return true
 end
 
+-- Both managed issuance and one-time CSR downloads use the same sequence.
+-- The caller records the reservation in the same IMMEDIATE transaction.
+local function takeSerial(db,authorityId)
+   local authority,err=one(db,"SELECT * FROM authorities WHERE id=? AND status='active'",{{"TEXT",authorityId}})
+   if not authority then return nil,err or "authority not found" end
+   local serial=math.tointeger(authority.next_serial)
+   if not serial or serial<2 or serial==math.maxinteger then return nil,"invalid serial counter" end
+   local result
+   result,err=update(db,"UPDATE authorities SET next_serial=? WHERE id=?",{
+      {"INTEGER",serial+1},{"TEXT",authorityId}})
+   if not result then return nil,err end
+   authority.next_serial=tostring(serial+1)
+   return {serial=serial,authority=authority}
+end
+
+function M.reserveRequest(authorityId,callback)
+   write(function(db)
+      local reservation,err=takeSerial(db,authorityId)
+      if not reservation then return nil,err end
+      local ok
+      ok,err=audit(db,"csr-serial-reserved",authorityId,nil,{serial=reservation.serial})
+      if not ok then return nil,err end
+      return reservation
+   end,callback)
+end
+
+function M.finishRequest(authorityId,serial,fingerprint,callback)
+   write(function(db)
+      return audit(db,fingerprint and "csr-signed" or "csr-signing-failed",authorityId,nil,
+         {serial=serial,fingerprint_sha256=fingerprint})
+   end,callback)
+end
+
 function M.reserveCertificate(record,callback)
    write(function(db)
-      local authority,err=one(db,"SELECT * FROM authorities WHERE id=? AND status='active'",{{"TEXT",record.authority_id}})
-      if not authority then return nil,err or "authority not found" end
+      local reservation,err=takeSerial(db,record.authority_id)
+      if not reservation then return nil,err end
+      local authority,serial=reservation.authority,reservation.serial
       local count
       count,err=one(db,"SELECT count(*) AS n FROM certificates WHERE authority_id=?",{{"TEXT",record.authority_id}})
       if not count then return nil,err end
       if tonumber(count.n) >= config.maxCertificatesPerAuthority then
          return nil,"certificate limit reached for this authority"
       end
-      local serial=tonumber(authority.next_serial)
       local result
       result,err=update(db,[[
          INSERT INTO certificates(
@@ -273,14 +306,11 @@ function M.reserveCertificate(record,callback)
          {"INTEGER",record.created_at},{"INTEGER",record.not_before},{"INTEGER",record.not_after}
       })
       if not result then return nil,err end
-      result,err=update(db,"UPDATE authorities SET next_serial=? WHERE id=?",{
-         {"INTEGER",serial+1},{"TEXT",record.authority_id}})
-      if not result then return nil,err end
       result,err=audit(db,"certificate-serial-reserved",record.authority_id,record.id,
          {serial=serial,label=record.label,profile="tls-server"})
       if not result then return nil,err end
-      authority.next_serial=tostring(serial+1)
-      return {id=record.id,serial=serial,authority=authority}
+      reservation.id=record.id
+      return reservation
    end,callback)
 end
 
@@ -297,7 +327,7 @@ function M.completeCertificate(record,callback)
          {"TEXT",record.key_mode},{"INTEGER",record.key_version},{"INTEGER",record.completed_at},
          {"TEXT",record.id}
       })
-      if not result then return nil,err end
+      if result ~= 1 then return nil,err or "certificate request is no longer pending" end
       result,err=audit(db,"certificate-issued",record.authority_id,record.id,
          {serial=record.serial,label=record.label,profile="tls-server"})
       if not result then return nil,err end
@@ -313,7 +343,7 @@ function M.failCertificate(id,authorityId,message,callback)
          WHERE id=? AND status='pending']],{
          {"TEXT",message},{"INTEGER",os.time()},{"TEXT",id}
       })
-      if not result then return nil,err end
+      if result ~= 1 then return nil,err or "certificate request is no longer pending" end
       result,err=audit(db,"certificate-failed",authorityId,id,{message=message})
       if not result then return nil,err end
       return id
@@ -349,8 +379,8 @@ function M.withReader(operation)
    end)
    if readConn then pcall(readConn.close,readConn) end
    if readEnv then pcall(readEnv.close,readEnv) end
-   if not ok then return nil,result end
-   return result,err
+   if not ok or err then return nil,"The certificate database could not be read." end
+   return result
 end
 
 function M.queryAll(db,sql,values)
@@ -379,6 +409,7 @@ function M.listAuthorities()
 end
 
 function M.getAuthority(id,includeSecrets)
+   if not util.validId(id) then return nil end
    return M.withReader(function(db)
       local columns=includeSecrets and "*" or [[
          id,name,algorithm,hash_algorithm,dn_json,csr_pem,cert_pem,cert_der,parsed_json,
@@ -403,9 +434,10 @@ function M.listCertificates(authorityId)
 end
 
 function M.getCertificate(id,includeSecrets)
+   if not util.validId(id) then return nil end
    return M.withReader(function(db)
       local secret=includeSecrets and
-         ",c.key_ciphertext,c.key_iv,c.key_tag,c.key_mode,c.key_version" or ""
+         ",c.key_ciphertext,c.key_iv,c.key_tag,c.key_mode,c.key_version,a.shark_ca_list" or ""
       return one(db,[[
          SELECT c.id,c.authority_id,c.serial,c.label,c.common_name,c.algorithm,c.profile,
                 c.hash_algorithm,c.dn_json,c.san_json,c.csr_pem,c.cert_pem,c.cert_der,
@@ -416,7 +448,7 @@ function M.getCertificate(id,includeSecrets)
    end)
 end
 
-function M.recordCertificateKeyExport(id,callback)
+function M.recordCertificateKeyExport(id,format,callback)
    write(function(db)
       local certificate,err=one(db,[[
          SELECT authority_id,status,key_ciphertext IS NOT NULL AS has_key
@@ -426,7 +458,7 @@ function M.recordCertificateKeyExport(id,callback)
       end
       local result
       result,err=audit(db,"certificate-private-key-export-requested",
-         certificate.authority_id,id,{format="pem"})
+         certificate.authority_id,id,{format=format})
       if not result then return nil,err end
       return id
    end,callback)
@@ -436,10 +468,10 @@ function M.stats()
    return M.withReader(function(db)
       local row,err=one(db,[[
          SELECT
-            (SELECT count(*) FROM authorities WHERE status='active') AS authorities,
-            (SELECT count(*) FROM certificates WHERE status='active') AS certificates,
-            (SELECT count(*) FROM certificates WHERE status='failed') AS failed,
-            (SELECT min(not_after) FROM certificates WHERE status='active') AS next_expiry]])
+            (SELECT count(*) FROM authorities) AS authorities,
+            (SELECT count(*) FROM certificates WHERE status='active'
+               AND not_before<=strftime('%s','now') AND not_after>strftime('%s','now')) AS certificates,
+            (SELECT count(*) FROM certificates WHERE status='failed') AS failed]])
       return row,err
    end)
 end
