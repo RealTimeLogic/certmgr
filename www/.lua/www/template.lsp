@@ -38,7 +38,10 @@ local filter=app.util.validId(ca) and ("?ca="..ca) or ""
       <?lsp end end ?>
       </ul>
     </nav>
-    <div class="sidebar-foot"><span class="local-dot"></span>Local access only</div>
+    <footer class="sidebar-foot">
+      <div><span class="local-dot"></span>Local access only</div>
+      <a href="https://makoserver.net/" target="_blank" rel="noopener noreferrer">Powered by Mako Server</a>
+    </footer>
   </aside>
   <button class="menu-button" type="button" data-menu-toggle aria-controls="sidebar" aria-expanded="false">
     <span></span><span></span><span></span><span class="sr-only">Toggle navigation</span>
