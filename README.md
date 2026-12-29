@@ -2,13 +2,17 @@
 
 Certificate Manager is a free, local web application for issuing private server certificates. Use it for a development server, a laboratory network or an embedded device when you control which clients trust the certificate.
 
+You can [run Certificate Manager from this repository](#quick-start) on **any platform supported by Mako Server**, including Linux, macOS and Windows. On Windows, you can also install the desktop app from the Microsoft Store.
+
+[<img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Download Certificate Manager for Windows from the Microsoft Store" />](https://get.microsoft.com/installer/download/9npwppl20w1f?referrer=appbadge)
+
 [Mako Server](https://makoserver.net/) can generate and store a new server key or [sign a request from a device](#sign-a-certificate-request-from-a-device) that keeps its own key. For keys created here, you can run a **hybrid post-quantum connection test** before deployment. The test works without installing a root certificate on your computer.
 
 For an introduction to private certificates, see [How to act as a Certificate Authority (the Easy Way)](https://realtimelogic.com/articles/How-to-act-as-a-Certificate-Authority-the-Easy-Way).
 
 ## Quick start
 
-You need Mako Server with Barracuda App Server library version **7194 or later**, a writable data directory and a browser on the same computer. The hybrid test also needs a build with hybrid key exchange enabled for both the client and server. The library version alone does not guarantee that feature.
+You need [Mako Server](https://makoserver.net/download/overview/) with Barracuda App Server library version **7194 or later**, a writable data directory and a browser on the same computer. The hybrid test also needs a build with hybrid key exchange enabled for both the client and server. The library version alone does not guarantee that feature.
 
 With `mako` on your command path, open a terminal in the repository root and run
 
